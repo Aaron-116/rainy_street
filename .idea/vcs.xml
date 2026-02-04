@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="VcsDirectoryMappings">
+    <mapping directory="" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515/submodules/diff-gaussian-rasterization" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515/submodules/diff-gaussian-rasterization/third_party/glm" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/scaling_painting_style_transfer" vcs="Git" />
+  </component>
+</project>

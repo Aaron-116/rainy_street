@@ -116,7 +116,7 @@ class GaussianModel:
 
     @property
     def get_features(self):
-        features_dc = self._features_dc.unsqueeze(1)
+        features_dc = self._features_dc
         features_rest = self._features_rest
         return torch.cat((features_dc, features_rest), dim=1)
 

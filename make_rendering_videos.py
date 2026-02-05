@@ -596,7 +596,7 @@ def generate_spiral_path(views, focal=1.5, zrate= 0, rots=1, N=600):
 # For inquiries contact  george.drettakis@inria.fr
 #
 import sys
-sys.path.append('/home/ps/zlg/3DGS/SGSST/gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515')
+sys.path.append('/home/ps/zlg/3DGS/rainy_street/gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515')
 import torch
 from scene import Scene
 import os

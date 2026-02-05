@@ -1,0 +1,6 @@
+[submodule "submodules/simple-knn"]
+	path = gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515/submodules/simple-knn
+	url = https://gitlab.inria.fr/bkerbl/simple-knn.git
+[submodule "submodules/diff-gaussian-rasterization"]
+	path = gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515/submodules/diff-gaussian-rasterization
+	url = https://github.com/graphdeco-inria/diff-gaussian-rasterization

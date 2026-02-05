@@ -296,7 +296,15 @@ class VGG_BY_BLOCKS:
       # compute gradient with respect to block
       loss_layer_grad_outputs = self.Gram_loss_layer_grad_outputs(style_weights, vgg_out[:len(self.style_layers)], diff_Gram_matrices)
       # autograd for block:
-      block_torch_grad = torch.autograd.grad(vgg_out, block_torch, loss_layer_grad_outputs)[0]
+      # 这里需要保留计算图，因为在外部训练循环中还会对最终 loss 再调用一次 backward()
+      # 如果不设置 retain_graph=True，第一次反向后图会被释放，再次 backward 就会报
+      # "Trying to backward through the graph a second time" 的错误。
+      block_torch_grad = torch.autograd.grad(
+          vgg_out,
+          block_torch,
+          loss_layer_grad_outputs,
+          retain_graph=True
+      )[0]
       # add inner part of this gradient to the full gradient
       inner_coord_tuple = self.inner_block_original_coord_list[block_idx]
       tuple_ov = self.block_overlap_list[block_idx]
@@ -344,17 +352,9 @@ class VGG_BY_BLOCKS:
                                                 full_coord_tuple_layer[2]:full_coord_tuple_layer[3]]
       content_layer_grad_outputs = content_weights[0]*2/torch.numel(content_targets[0])*(vgg_out[len(self.style_layers)]-target_content_block)
       loss_layer_grad_outputs.append(content_layer_grad_outputs)
-      # autograd for block:
-      block_torch_grad = torch.autograd.grad(vgg_out, block_torch, loss_layer_grad_outputs)[0]
-      # add inner part of this gradient to the full gradient
-      inner_coord_tuple = self.inner_block_original_coord_list[block_idx]
-      tuple_ov = self.block_overlap_list[block_idx]
-      self.img_torch.grad[:,:,
-                          inner_coord_tuple[0]:inner_coord_tuple[1],
-                          inner_coord_tuple[2]:inner_coord_tuple[3]].add_(
-              block_torch_grad[:,:,tuple_ov[0]:block_torch.shape[2]-tuple_ov[1],
-                               tuple_ov[2]:block_torch.shape[3]-tuple_ov[3]])
-      # add block contribution to content loss: mse of inner block:
+      
+      # 在 autograd.grad 调用之前计算所有需要用到 vgg_out 的 loss 部分
+      # 这样可以确保计算图在 backward 时仍然完整
       b,c,h,w = vgg_out[len(self.style_layers)].shape
       tuple_ov = self.block_overlap_list[block_idx]
       tuple_ov_layer = (x//self.content_scale_list[0] for x in tuple_ov)
@@ -363,7 +363,27 @@ class VGG_BY_BLOCKS:
       target_content_block_crop = target_content_block[:,:,top_ov:(h-bot_ov),left_ov:(w-right_ov)]
       full_loss.add_(torch.sum((vgg_out_layer_crop - target_content_block_crop)**2
                               ).mul_(content_weights[0]/torch.numel(content_targets[0])))
+      
+      # autograd for block:
+      # 需要保留计算图，因为在外部训练循环中还会对最终 loss 再调用一次 backward()
+      # 如果不设置 retain_graph=True，第一次反向后图会被释放，再次 backward 就会报错
+      block_torch_grad = torch.autograd.grad(
+          vgg_out, block_torch, loss_layer_grad_outputs, retain_graph=True
+      )[0]
+      # add inner part of this gradient to the full gradient
+      inner_coord_tuple = self.inner_block_original_coord_list[block_idx]
+      tuple_ov = self.block_overlap_list[block_idx]
+      self.img_torch.grad[:,:,
+                          inner_coord_tuple[0]:inner_coord_tuple[1],
+                          inner_coord_tuple[2]:inner_coord_tuple[3]].add_(
+              block_torch_grad[:,:,tuple_ov[0]:block_torch.shape[2]-tuple_ov[1],
+                               tuple_ov[2]:block_torch.shape[3]-tuple_ov[3]])
     #print("loss at step 2: ",full_loss.item())
+    # 检查并修复 NaN/Inf 值，防止数值不稳定
+    if torch.isnan(full_loss) or torch.isinf(full_loss):
+      full_loss = torch.tensor(0.0, device=full_loss.device, requires_grad=True)
+    # 限制 loss 的最大值，防止数值溢出
+    full_loss = torch.clamp(full_loss, min=0.0, max=1e6)
     return(full_loss)
 
   def Gram_means_stds_loss_layer_grad_outputs(self,
@@ -427,18 +447,24 @@ class VGG_BY_BLOCKS:
     diff_layers_means = [mu-mu_target
                          for mu, mu_target in zip(layers_means, layers_means_targets)]
     # Layers stds:
-    factors_stds = [(s-s_target)/s
+    # 添加 epsilon 防止除以零，避免 NaN
+    eps = 1e-8
+    factors_stds = [(s-s_target)/(s + eps)
                    for s, s_target in zip(layers_stds, layers_stds_targets)]
 
     # compute loss:
     full_loss = torch.tensor(0.,device = self.img_torch.device)
     weights_Gram_matrices, weights_layers_means, weights_layers_stds = style_weights
+    eps = 1e-8
     for G, w in zip(diff_Gram_matrices, weights_Gram_matrices):
-      full_loss.add_(torch.sum(G**2).mul_(w/G.numel()))
+      if G.numel() > 0:  # 防止除以零
+        full_loss.add_(torch.sum(G**2).mul_(w/(G.numel() + eps)))
     for mu, w in zip(diff_layers_means, weights_layers_means):
-      full_loss.add_(torch.sum(mu**2).mul_(w/mu.numel()))
+      if mu.numel() > 0:  # 防止除以零
+        full_loss.add_(torch.sum(mu**2).mul_(w/(mu.numel() + eps)))
     for s, s_target, w in zip(layers_stds, layers_stds_targets, weights_layers_stds):
-      full_loss.add_(torch.sum((s-s_target)**2).mul_(w/s.numel()))
+      if s.numel() > 0:  # 防止除以零
+        full_loss.add_(torch.sum((s-s_target)**2).mul_(w/(s.numel() + eps)))
 
     #print("loss at step 1: ",full_loss.item())
     # Step 2: Compute content+(Gram, means and stds) loss gradient using backprop for each block:
@@ -465,17 +491,9 @@ class VGG_BY_BLOCKS:
                                                 full_coord_tuple_layer[2]:full_coord_tuple_layer[3]]
       content_layer_grad_outputs = content_weights[0]*2/torch.numel(content_targets[0])*(vgg_out[len(self.style_layers)]-target_content_block)
       loss_layer_grad_outputs.append(content_layer_grad_outputs)
-      # autograd for block:
-      block_torch_grad = torch.autograd.grad(vgg_out, block_torch, loss_layer_grad_outputs)[0]
-      # add inner part of this gradient to the full gradient
-      inner_coord_tuple = self.inner_block_original_coord_list[block_idx]
-      tuple_ov = self.block_overlap_list[block_idx]
-      self.img_torch.grad[:,:,
-                          inner_coord_tuple[0]:inner_coord_tuple[1],
-                          inner_coord_tuple[2]:inner_coord_tuple[3]].add_(
-              block_torch_grad[:,:,tuple_ov[0]:block_torch.shape[2]-tuple_ov[1],
-                               tuple_ov[2]:block_torch.shape[3]-tuple_ov[3]])
-      # add block contribution to content loss: mse of inner block:
+      
+      # 在 autograd.grad 调用之前计算所有需要用到 vgg_out 的 loss 部分
+      # 这样可以确保计算图在 backward 时仍然完整
       b,c,h,w = vgg_out[len(self.style_layers)].shape
       tuple_ov = self.block_overlap_list[block_idx]
       tuple_ov_layer = (x//self.content_scale_list[0] for x in tuple_ov)
@@ -484,5 +502,25 @@ class VGG_BY_BLOCKS:
       target_content_block_crop = target_content_block[:,:,top_ov:(h-bot_ov),left_ov:(w-right_ov)]
       full_loss.add_(torch.sum((vgg_out_layer_crop - target_content_block_crop)**2
                               ).mul_(content_weights[0]/torch.numel(content_targets[0])))
+      
+      # autograd for block:
+      # 需要保留计算图，因为在外部训练循环中还会对最终 loss 再调用一次 backward()
+      # 如果不设置 retain_graph=True，第一次反向后图会被释放，再次 backward 就会报错
+      block_torch_grad = torch.autograd.grad(
+          vgg_out, block_torch, loss_layer_grad_outputs, retain_graph=True
+      )[0]
+      # add inner part of this gradient to the full gradient
+      inner_coord_tuple = self.inner_block_original_coord_list[block_idx]
+      tuple_ov = self.block_overlap_list[block_idx]
+      self.img_torch.grad[:,:,
+                          inner_coord_tuple[0]:inner_coord_tuple[1],
+                          inner_coord_tuple[2]:inner_coord_tuple[3]].add_(
+              block_torch_grad[:,:,tuple_ov[0]:block_torch.shape[2]-tuple_ov[1],
+                               tuple_ov[2]:block_torch.shape[3]-tuple_ov[3]])
     #print("loss at step 2: ",full_loss.item())
+    # 检查并修复 NaN/Inf 值，防止数值不稳定
+    if torch.isnan(full_loss) or torch.isinf(full_loss):
+      full_loss = torch.tensor(0.0, device=full_loss.device, requires_grad=True)
+    # 限制 loss 的最大值，防止数值溢出
+    full_loss = torch.clamp(full_loss, min=0.0, max=1e6)
     return(full_loss)

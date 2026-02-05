@@ -5,7 +5,7 @@
 # Project webpage: https://www.idpoisson.fr/galerne/sgsst/
 # Github: https://github.com/JianlingWANG2021/SGSST/
 import sys
-sys.path.append('/home/ps/zlg/3DGS/SGSST/gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515')
+sys.path.append('/home/ps/zlg/3DGS/rainy_street/gaussian-splatting-d9fad7b3450bf4bd29316315032d57157e23a515')
 import os
 from os import makedirs
 import torch
@@ -46,7 +46,8 @@ try:
 except ImportError:
     TENSORBOARD_FOUND = False
 
-def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from, fn_style_img, args):
+
+def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from, fn_style_img_road, fn_style_img_nonroad, args):
 
     #get VGG network (from https://github.com/leongatys/PytorchNeuralStyleTransfer)
     vgg = VGG()
@@ -101,32 +102,60 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     if args.optimize_size <=0 :
          args.optimize_size = args.resize_images[0]
 
-    style_img_pil_hr = Image.open(fn_style_img).convert("RGB")
+    # -----------------------------
+    # 为道路 / 非道路分别准备风格图像与 VGG 目标
+    # -----------------------------
 
-    hco, wco = img_H, img_W
-    if min(style_img_pil_hr.width, style_img_pil_hr.height) > 1.1*min(hco,wco):
-          ratio = float(min(hco,wco))/float(min(style_img_pil_hr.width, style_img_pil_hr.height))
-    else:
-          ratio = 1
+    def _load_and_resize_style(fn_style_img):
+        style_img_pil_hr_local = Image.open(fn_style_img).convert("RGB")
+        hco_local, wco_local = img_H, img_W
+        if min(style_img_pil_hr_local.width, style_img_pil_hr_local.height) > 1.1 * min(hco_local, wco_local):
+            ratio_local = float(min(hco_local, wco_local)) / float(min(style_img_pil_hr_local.width, style_img_pil_hr_local.height))
+        else:
+            ratio_local = 1.0
+        new_height_local = round(float(style_img_pil_hr_local.height) * ratio_local)
+        style_img_pil_hr_local = resize_height_pil(style_img_pil_hr_local, new_height_local)
+        return style_img_pil_hr_local, new_height_local
 
-    new_height = round(float(style_img_pil_hr.height)*ratio)
-    style_img_pil_hr = resize_height_pil(style_img_pil_hr, new_height)
-    style_img_pil_hr.save(  os.path.join(args.model_path, "style_image.png") )
+    # 读取两张风格图
+    style_img_pil_hr_road, new_height_road = _load_and_resize_style(fn_style_img_road)
+    style_img_pil_hr_nonroad, new_height_nonroad = _load_and_resize_style(fn_style_img_nonroad)
 
-    style_targets_by_blocks_arr=[]
+    # 保存一下，用于可视化检查
+    style_img_pil_hr_road.save(os.path.join(args.model_path, "style_image_road.png"))
+    style_img_pil_hr_nonroad.save(os.path.join(args.model_path, "style_image_nonroad.png"))
 
-    for i in range(len( args.resize_images ) ):
-          style_image = resize_height_pil(style_img_pil_hr, round(new_height * args.resize_images[i]) )
-          style_image.save(  os.path.join(args.model_path, "style_image_{}.png".format( int(1/args.resize_images[i]) )) )
+    # style_targets_by_blocks_arr 是一个 dict：{"road": [...], "nonroad": [...]}
+    style_targets_by_blocks_arr = {"road": [], "nonroad": []}
+
+    # 多尺度风格目标（道路）
+    for i in range(len(args.resize_images)):
+          style_image = resize_height_pil(style_img_pil_hr_road, round(new_height_road * args.resize_images[i]))
+          style_image.save(os.path.join(args.model_path, f"style_image_road_{int(1/args.resize_images[i])}.png"))
           style_image = prep(style_image).unsqueeze(0).to("cuda")
           vgg_blocks_style_img = VGG_BY_BLOCKS(vgg, style_image, style_layers, content_layers = [])
-          style_targets_by_blocks_arr.append( vgg_blocks_style_img.global_Gram_matrices_means_and_stds() )
+          style_targets_by_blocks_arr["road"].append(vgg_blocks_style_img.global_Gram_matrices_means_and_stds())
 
+    # 多尺度风格目标（非道路）
+    for i in range(len(args.resize_images)):
+          style_image = resize_height_pil(style_img_pil_hr_nonroad, round(new_height_nonroad * args.resize_images[i]))
+          style_image.save(os.path.join(args.model_path, f"style_image_nonroad_{int(1/args.resize_images[i])}.png"))
+          style_image = prep(style_image).unsqueeze(0).to("cuda")
+          vgg_blocks_style_img = VGG_BY_BLOCKS(vgg, style_image, style_layers, content_layers = [])
+          style_targets_by_blocks_arr["nonroad"].append(vgg_blocks_style_img.global_Gram_matrices_means_and_stds())
+
+    # 预优化阶段（optimize_iteration）用的目标，同样为两个区域各一套
+    style_targets_by_blocks_gradopt = {}
     if args.optimize_iteration > 0:
-          style_image = resize_height_pil(style_img_pil_hr, round(new_height * args.optimize_size) )
+          style_image = resize_height_pil(style_img_pil_hr_road, round(new_height_road * args.optimize_size))
           style_image = prep(style_image).unsqueeze(0).to("cuda")
           vgg_blocks_style_img = VGG_BY_BLOCKS(vgg, style_image, style_layers, content_layers = [])
-          style_targets_by_blocks_gradopt =  vgg_blocks_style_img.global_Gram_matrices_means_and_stds()
+          style_targets_by_blocks_gradopt["road"] = vgg_blocks_style_img.global_Gram_matrices_means_and_stds()
+
+          style_image = resize_height_pil(style_img_pil_hr_nonroad, round(new_height_nonroad * args.optimize_size))
+          style_image = prep(style_image).unsqueeze(0).to("cuda")
+          vgg_blocks_style_img = VGG_BY_BLOCKS(vgg, style_image, style_layers, content_layers = [])
+          style_targets_by_blocks_gradopt["nonroad"] = vgg_blocks_style_img.global_Gram_matrices_means_and_stds()
 
 
     prep_tensor_img = transforms.Compose([
@@ -187,78 +216,170 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         gt_image = viewpoint_cam.original_image.cuda()
         Ll1 = l1_loss(image, gt_image)
 
-        gt_numpy_image = gt_image.detach().cpu().numpy().transpose(1,2,0)
-        numpy_image = image.detach().cpu().numpy().transpose(1,2,0)
-        fig, axes = plt.subplots(1, 2, figsize=(20, 10))  # 创建一个包含两列的 subplot
-        axes[0].imshow(gt_numpy_image)
-        axes[0].set_title('gt_image')
-        axes[0].axis('off')  # 隐藏坐标轴
-        axes[1].imshow(numpy_image)
-        axes[1].set_title('image')
-        axes[1].axis('off')
-        plt.savefig('check.png')
+        # -----------------------------
+        # 掩码：道路 / 非道路
+        # 假设用户已有基于 viewpoint_cam 的道路掩码加载逻辑，
+        # 请在此处替换为自己的函数，要求返回 [1,1,H,W] 或 [1,H,W] 的 float tensor，取值 0~1。
+        # 这里先给出一个占位函数调用：
+        if hasattr(viewpoint_cam, "road_mask"):
+            road_mask = viewpoint_cam.road_mask.to(image.device)
+        else:
+            raise RuntimeError("viewpoint_cam.road_mask 未定义，请在 Scene / Camera 中为每个视角提供道路掩码 tensor，形状为 [1,1,H,W] 或 [1,H,W]。")
+
+        if road_mask.dim() == 3:
+            road_mask = road_mask.unsqueeze(1)  # [1,1,H,W]
+        nonroad_mask = 1.0 - road_mask
+
+        # gt_numpy_image = gt_image.detach().cpu().numpy().transpose(1,2,0)
+        # numpy_image = image.detach().cpu().numpy().transpose(1,2,0)
+        # fig, axes = plt.subplots(1, 2, figsize=(20, 10))  # 创建一个包含两列的 subplot
+        # axes[0].imshow(gt_numpy_image)
+        # axes[0].set_title('gt_image')
+        # axes[0].axis('off')  # 隐藏坐标轴
+        # axes[1].imshow(numpy_image)
+        # axes[1].set_title('image')
+        # axes[1].axis('off')
+        # plt.savefig('check.png')
 
 
         # optimize the style transfer loss at the lowest resolution for first part of iterations
         if args.optimize_iteration >0 and  iteration - first_iter < args.optimize_iteration :
 
-                    rgb_pred = prep_tensor_img(image).unsqueeze(0)
-                    rgb_pred.retain_grad()
-                    rgb_gt = prep_tensor_img(gt_image).unsqueeze(0)
+                    # 预处理并缩放到 optimize_size
+                    rgb_pred_full = prep_tensor_img(image).unsqueeze(0)  # [1,3,H,W]
+                    rgb_gt_full   = prep_tensor_img(gt_image).unsqueeze(0)
 
-                    rgb_pred= F.interpolate( rgb_pred, size=None, scale_factor=args.optimize_size , mode="bilinear")
-                    rgb_gt  = F.interpolate( rgb_gt,   size=None, scale_factor=args.optimize_size,  mode="bilinear")
+                    rgb_pred = F.interpolate(rgb_pred_full, size=None, scale_factor=args.optimize_size , mode="bilinear", align_corners=False)
+                    rgb_gt  = F.interpolate(rgb_gt_full,   size=None, scale_factor=args.optimize_size,  mode="bilinear", align_corners=False)
 
-                    vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt, style_layers,
-                                                           content_layers = content_layers,
-                                                           verbose_mode=False)
+                    # 掩码缩放到同一分辨率（最近邻）
+                    road_mask_opt = F.interpolate(road_mask, size=rgb_pred.shape[-2:], mode="nearest")
+                    nonroad_mask_opt = F.interpolate(nonroad_mask, size=rgb_pred.shape[-2:], mode="nearest")
 
-                    content_targets_by_blocks = vgg_blocks_content_img.compute_content_layer_by_blocks()
+                    road_mask_rgb = road_mask_opt.expand(-1, 3, -1, -1)
+                    nonroad_mask_rgb = nonroad_mask_opt.expand(-1, 3, -1, -1)
 
-                    vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred, style_layers,
-                                           content_layers = content_layers,
-                                           verbose_mode=False)
-                    loss = vgg_blocks_opt_img.global_content_plus_Gram_means_stds_loss_with_gradient(
-                                                        style_targets_by_blocks_gradopt, style_weights,
-                                                        content_targets_by_blocks, content_weights)
+                    total_loss_region = 0.0
+                    region_weights = {"road": 1.0, "nonroad": 1.0}
 
-                    torch.autograd.backward(rgb_pred, grad_tensors=rgb_pred.grad)
+                    # 道路区域
+                    for region, mask_rgb, style_targets in [
+                        ("road", road_mask_rgb, style_targets_by_blocks_gradopt.get("road", None)),
+                        ("nonroad", nonroad_mask_rgb, style_targets_by_blocks_gradopt.get("nonroad", None)),
+                    ]:
+                        if style_targets is None:
+                            continue
+
+                        rgb_pred_r = rgb_pred * mask_rgb
+                        rgb_gt_r   = rgb_gt * mask_rgb
+
+                        vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt_r, style_layers,
+                                                               content_layers = content_layers,
+                                                               verbose_mode=False)
+
+                        content_targets_by_blocks = vgg_blocks_content_img.compute_content_layer_by_blocks()
+
+                        vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred_r, style_layers,
+                                               content_layers = content_layers,
+                                               verbose_mode=False)
+                        loss_r = vgg_blocks_opt_img.global_content_plus_Gram_means_stds_loss_with_gradient(
+                                                            style_targets, style_weights,
+                                                            content_targets_by_blocks, content_weights)
+                        # 检查 loss_r 是否为 NaN/Inf
+                        if torch.isnan(loss_r) or torch.isinf(loss_r):
+                            print(f"警告: {region} 区域的 loss_r 为 NaN/Inf，使用 0.0")
+                            loss_r = torch.tensor(0.0, device=loss_r.device, requires_grad=True)
+                        total_loss_region = total_loss_region + region_weights[region] * loss_r
+
+                    denom = region_weights["road"] + region_weights["nonroad"]
+                    # 防止除以零，如果 denom 为 0，则只使用 Ll1
+                    if denom > 1e-8:
+                        loss = total_loss_region / denom + Ll1
+                    else:
+                        loss = Ll1
+                    
+                    # 检查 loss 是否为 NaN，如果是则清零梯度并跳过 backward
+                    if torch.isnan(loss) or torch.isinf(loss):
+                        print(f"警告: 在第 {iteration} 次迭代时 loss 为 NaN/Inf，跳过 backward")
+                        gaussians.optimizer.zero_grad(set_to_none=True)
+                    else:
+                        loss.backward()
         else:
 
              #SOS: Simultaneously Optimized Scales loss
+             total_loss_scales = 0.0
+             sum_weights_scales = numpy.sum(args.weight_images)
+
              for i_resize in range(len(args.resize_images) ):
-                    if args.resize_images[i_resize] != 1:
-                       image_s     = F.interpolate( image.unsqueeze(0),      size=None, scale_factor=args.resize_images[i_resize], mode="bilinear").squeeze()
-                       gt_image_s  = F.interpolate( gt_image.unsqueeze(0),   size=None, scale_factor=args.resize_images[i_resize], mode="bilinear").squeeze()
+                    scale_factor = args.resize_images[i_resize]
+                    if scale_factor != 1:
+                       image_s     = F.interpolate( image.unsqueeze(0),      size=None, scale_factor=scale_factor, mode="bilinear", align_corners=False).squeeze()
+                       gt_image_s  = F.interpolate( gt_image.unsqueeze(0),   size=None, scale_factor=scale_factor, mode="bilinear", align_corners=False).squeeze()
+                       road_mask_s    = F.interpolate(road_mask,    size=None, scale_factor=scale_factor, mode="nearest")
+                       nonroad_mask_s = F.interpolate(nonroad_mask, size=None, scale_factor=scale_factor, mode="nearest")
                     else:
                        image_s = image
                        gt_image_s = gt_image
+                       road_mask_s = road_mask
+                       nonroad_mask_s = nonroad_mask
 
-                    rgb_pred = prep_tensor_img(image_s).unsqueeze(0)
-                    rgb_pred.retain_grad()
-                    rgb_gt = prep_tensor_img(gt_image_s).unsqueeze(0)
+                    rgb_pred_full = prep_tensor_img(image_s).unsqueeze(0)
+                    rgb_gt_full   = prep_tensor_img(gt_image_s).unsqueeze(0)
 
-                    vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt, style_layers,
-                                                           content_layers = content_layers,
-                                                           verbose_mode=False)
-                    content_targets_by_blocks = vgg_blocks_content_img.compute_content_layer_by_blocks()
+                    road_mask_rgb    = road_mask_s.expand(-1, 3, -1, -1)
+                    nonroad_mask_rgb = nonroad_mask_s.expand(-1, 3, -1, -1)
 
-                    vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred, style_layers,
-                                           content_layers = content_layers,
-                                           verbose_mode=False)
+                    loss_scale = 0.0
+                    region_weights = {"road": 1.0, "nonroad": 1.0}
 
-                    loss_hand = vgg_blocks_opt_img.global_content_plus_Gram_means_stds_loss_with_gradient(
-                                                        style_targets_by_blocks_arr[i_resize], style_weights,
-                                                        content_targets_by_blocks, content_weights)
-                    torch.autograd.backward(rgb_pred, grad_tensors=rgb_pred.grad * args.weight_images[i_resize]/numpy.sum(args.weight_images), retain_graph=True, inputs=[image])
+                    for region, mask_rgb, style_targets_scale in [
+                        ("road",    road_mask_rgb,    style_targets_by_blocks_arr["road"][i_resize]),
+                        ("nonroad", nonroad_mask_rgb, style_targets_by_blocks_arr["nonroad"][i_resize]),
+                    ]:
+                        rgb_pred_r = rgb_pred_full * mask_rgb
+                        rgb_gt_r   = rgb_gt_full * mask_rgb
 
-                    if i_resize == 0:
-                       loss = loss_hand * args.weight_images[i_resize]
+                        vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt_r, style_layers,
+                                                               content_layers = content_layers,
+                                                               verbose_mode=False)
+                        content_targets_by_blocks = vgg_blocks_content_img.compute_content_layer_by_blocks()
+
+                        vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred_r, style_layers,
+                                               content_layers = content_layers,
+                                               verbose_mode=False)
+
+                        loss_hand_r = vgg_blocks_opt_img.global_content_plus_Gram_means_stds_loss_with_gradient(
+                                                            style_targets_scale, style_weights,
+                                                            content_targets_by_blocks, content_weights)
+                        
+                        # 检查 loss_hand_r 是否为 NaN/Inf
+                        if torch.isnan(loss_hand_r) or torch.isinf(loss_hand_r):
+                            print(f"警告: {region} 区域的 loss_hand_r 为 NaN/Inf，使用 0.0")
+                            loss_hand_r = torch.tensor(0.0, device=loss_hand_r.device, requires_grad=True)
+
+                        loss_scale = loss_scale + region_weights[region] * loss_hand_r
+
+                    denom_region = region_weights["road"] + region_weights["nonroad"]
+                    # 防止除以零
+                    if denom_region > 1e-8:
+                        loss_scale = loss_scale / denom_region
                     else:
-                       loss = loss + loss_hand * args.weight_images[i_resize]
+                        loss_scale = torch.tensor(0.0, device=loss_scale.device)
 
-             loss = loss/numpy.sum(args.weight_images) + Ll1
-             torch.autograd.backward(image, grad_tensors=image.grad )
+                    total_loss_scales = total_loss_scales + args.weight_images[i_resize] * loss_scale
+
+             # 防止除以零
+             if sum_weights_scales > 1e-8:
+                 loss = total_loss_scales / sum_weights_scales + Ll1
+             else:
+                 loss = Ll1
+             
+             # 检查 loss 是否为 NaN，如果是则清零梯度并跳过 backward
+             if torch.isnan(loss) or torch.isinf(loss):
+                 print(f"警告: 在第 {iteration} 次迭代时 loss 为 NaN/Inf，跳过 backward")
+                 gaussians.optimizer.zero_grad(set_to_none=True)
+             else:
+                 loss.backward()
 
         iter_end.record()
 
@@ -366,7 +487,8 @@ if __name__ == "__main__":
     parser.add_argument("--start_checkpoint", type=str,  required=True,  help="please provide the starting checkpoint file" )
 
 
-    parser.add_argument("--style_img",      type=str,   default="datasets/styles/29.jpg")
+    parser.add_argument("--style_img_road",      type=str,   default="dataset/styles/road.jpg")
+    parser.add_argument("--style_img_nonroad",   type=str,   default="dataset/styles/nonroad.jpg")
     parser.add_argument("--content_weights", type=float, default=10.0)
 
     parser.add_argument("--resize_images",   nargs="+", type=float,   default=[-1], help="factors of resizing images for optimisation ")  
@@ -391,7 +513,7 @@ if __name__ == "__main__":
     # Start GUI server, configure and run training
     network_gui.init(args.ip, args.port)
     torch.autograd.set_detect_anomaly(args.detect_anomaly)
-    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations, args.checkpoint_iterations, args.start_checkpoint, args.debug_from, args.style_img, args)
+    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations, args.checkpoint_iterations, args.start_checkpoint, args.debug_from, args.style_img_road, args.style_img_nonroad, args)
 
     # All done
     print("\nTraining complete.")

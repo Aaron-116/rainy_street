@@ -7,6 +7,7 @@ diff_rasterization/dist
 tensorboard_3d
 screenshots
 dataset
+view
 vgg_features
 scaling_painting_style_transfer/model
 scaling_painting_style_transfer/content_images

@@ -61,11 +61,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     if torch.cuda.is_available():
         vgg.to("cuda")
 
-    style_layers = ['r11','r21']
+    style_layers = ['r11', 'r21']
     content_layers = ['r42']
     loss_layers = style_layers + content_layers
 
-    weights_Gram_matrices = [0.1, 0.05]  # 极低 Gram 权重
+    weights_Gram_matrices = [0.1, 0.01]  # 极低 Gram 权重
     wmeanstd = 1.0  # 降低 mean/std 权重
     weights_layers_means = [w * wmeanstd for w in weights_Gram_matrices]
     weights_layers_stds = weights_layers_means
@@ -82,7 +82,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         (model_params, first_iter) = torch.load(checkpoint)
         gaussians.restore(model_params, opt)
 
-    bg_color = [1, 1, 1] if dataset.white_background else [0, 1, 0]
+    bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
     background = torch.tensor(bg_color, dtype=torch.float32, device="cuda" )
 
 
@@ -134,7 +134,13 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
           style_image.save(os.path.join(args.model_path, f"style_image_road_{int(1/args.resize_images[i])}.png"))
           style_image = prep(style_image).unsqueeze(0).to("cuda")
           vgg_blocks_style_img = VGG_BY_BLOCKS(vgg, style_image, style_layers, content_layers = [])
-          style_targets_by_blocks_arr["road"].append(vgg_blocks_style_img.global_Gram_matrices_means_and_stds())
+          style_targets = vgg_blocks_style_img.global_Gram_matrices_means_and_stds()
+          # 调试：检查风格目标
+          G_targets, mu_targets, s_targets = style_targets
+          print(f"[INIT] road scale {args.resize_images[i]}: G min={G_targets[0].min():.4f}, max={G_targets[0].max():.4f}")
+          print(f"[INIT] road scale {args.resize_images[i]}: mu min={mu_targets[0].min():.4f}, max={mu_targets[0].max():.4f}")
+          print(f"[INIT] road scale {args.resize_images[i]}: s min={s_targets[0].min():.4f}, max={s_targets[0].max():.4f}")
+          style_targets_by_blocks_arr["road"].append(style_targets)
 
     # 多尺度风格目标（非道路）
     for i in range(len(args.resize_images)):
@@ -142,7 +148,13 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
           style_image.save(os.path.join(args.model_path, f"style_image_nonroad_{int(1/args.resize_images[i])}.png"))
           style_image = prep(style_image).unsqueeze(0).to("cuda")
           vgg_blocks_style_img = VGG_BY_BLOCKS(vgg, style_image, style_layers, content_layers = [])
-          style_targets_by_blocks_arr["nonroad"].append(vgg_blocks_style_img.global_Gram_matrices_means_and_stds())
+          style_targets = vgg_blocks_style_img.global_Gram_matrices_means_and_stds()
+          # 调试：检查风格目标
+          G_targets, mu_targets, s_targets = style_targets
+          print(f"[INIT] nonroad scale {args.resize_images[i]}: G min={G_targets[0].min():.4f}, max={G_targets[0].max():.4f}")
+          print(f"[INIT] nonroad scale {args.resize_images[i]}: mu min={mu_targets[0].min():.4f}, max={mu_targets[0].max():.4f}")
+          print(f"[INIT] nonroad scale {args.resize_images[i]}: s min={s_targets[0].min():.4f}, max={s_targets[0].max():.4f}")
+          style_targets_by_blocks_arr["nonroad"].append(style_targets)
 
     # 预优化阶段（optimize_iteration）用的目标，同样为两个区域各一套
     style_targets_by_blocks_gradopt = {}
@@ -230,16 +242,17 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             road_mask = road_mask.unsqueeze(1)  # [1,1,H,W]
         nonroad_mask = 1.0 - road_mask
 
-        # gt_numpy_image = gt_image.detach().cpu().numpy().transpose(1,2,0)
-        # numpy_image = image.detach().cpu().numpy().transpose(1,2,0)
-        # fig, axes = plt.subplots(1, 2, figsize=(20, 10))  # 创建一个包含两列的 subplot
-        # axes[0].imshow(gt_numpy_image)
-        # axes[0].set_title('gt_image')
-        # axes[0].axis('off')  # 隐藏坐标轴
-        # axes[1].imshow(numpy_image)
-        # axes[1].set_title('image')
-        # axes[1].axis('off')
-        # plt.savefig('check.png')
+        if iteration % 100 == 0:
+            gt_numpy_image = gt_image.detach().cpu().numpy().transpose(1,2,0)
+            numpy_image = image.detach().cpu().numpy().transpose(1,2,0)
+            fig, axes = plt.subplots(1, 2, figsize=(20, 10))  # 创建一个包含两列的 subplot
+            axes[0].imshow(gt_numpy_image)
+            axes[0].set_title('gt_image')
+            axes[0].axis('off')  # 隐藏坐标轴
+            axes[1].imshow(numpy_image)
+            axes[1].set_title('image')
+            axes[1].axis('off')
+            plt.savefig(f'output/view/check_{iteration}.png')
 
 
         # optimize the style transfer loss at the lowest resolution for first part of iterations
@@ -273,18 +286,37 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                         rgb_pred_r = rgb_pred * mask_rgb
                         rgb_gt_r   = rgb_gt * mask_rgb
 
-                        vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt_r, style_layers,
+                        # Detach and re-require grad to avoid graph retention issues
+                        # This prevents "backward through the graph a second time" error
+                        rgb_pred_r_detach = rgb_pred_r.detach().requires_grad_(True)
+                        rgb_gt_r_detach = rgb_gt_r.detach().requires_grad_(True)
+
+                        vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt_r_detach, style_layers,
                                                                content_layers = content_layers,
                                                                verbose_mode=False)
 
                         content_targets_by_blocks = vgg_blocks_content_img.compute_content_layer_by_blocks()
 
-                        vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred_r, style_layers,
+                        vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred_r_detach, style_layers,
                                                content_layers = content_layers,
                                                verbose_mode=False)
+
+                        # 调试：检查输入数据
+                        if iteration % 500 == 0:
+                            print(f"[DEBUG] {region}: rgb_pred_r min={rgb_pred_r.min():.2f}, max={rgb_pred_r.max():.2f}")
+                            print(f"[DEBUG] {region}: rgb_pred_r has_nan={torch.isnan(rgb_pred_r).any()}, has_inf={torch.isinf(rgb_pred_r).any()}")
+
                         loss_r = vgg_blocks_opt_img.global_content_plus_Gram_means_stds_loss_with_gradient(
                                                             style_targets, style_weights,
                                                             content_targets_by_blocks, content_weights)
+
+                        # 调试：检查 style_targets
+                        if iteration % 500 == 0:
+                            G_targets, mu_targets, s_targets = style_targets
+                            print(f"[DEBUG] {region}: G_targets[0] min={G_targets[0].min():.2f}, max={G_targets[0].max():.2f}")
+                            print(f"[DEBUG] {region}: mu_targets[0] min={mu_targets[0].min():.2f}, max={mu_targets[0].max():.2f}")
+                            print(f"[DEBUG] {region}: s_targets[0] min={s_targets[0].min():.2f}, max={s_targets[0].max():.2f}")
+                            print(f"[DEBUG] {region}: loss_r before clamp={loss_r.item():.6f}")
                         # 检查 loss_r 是否为 NaN/Inf
                         if torch.isnan(loss_r) or torch.isinf(loss_r):
                             print(f"警告: {region} 区域的 loss_r 为 NaN/Inf，使用 0.0")
@@ -297,6 +329,10 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                         loss = total_loss_region / denom + Ll1
                     else:
                         loss = Ll1
+
+                    # 调试：检查 loss
+                    if iteration % 500 == 0:
+                        print(f"[DEBUG] Iter {iteration} (optimize): total_loss_region={total_loss_region.item():.6f}, Ll1={Ll1.item():.6f}, loss={loss.item():.6f}")
                     
                     # 检查 loss 是否为 NaN，如果是则清零梯度并跳过 backward
                     if torch.isnan(loss) or torch.isinf(loss):
@@ -339,12 +375,16 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                         rgb_pred_r = rgb_pred_full * mask_rgb
                         rgb_gt_r   = rgb_gt_full * mask_rgb
 
-                        vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt_r, style_layers,
+                        # Detach and re-require grad to avoid graph retention issues
+                        rgb_pred_r_detach = rgb_pred_r.detach().requires_grad_(True)
+                        rgb_gt_r_detach = rgb_gt_r.detach().requires_grad_(True)
+
+                        vgg_blocks_content_img = VGG_BY_BLOCKS(vgg, rgb_gt_r_detach, style_layers,
                                                                content_layers = content_layers,
                                                                verbose_mode=False)
                         content_targets_by_blocks = vgg_blocks_content_img.compute_content_layer_by_blocks()
 
-                        vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred_r, style_layers,
+                        vgg_blocks_opt_img = VGG_BY_BLOCKS(vgg, rgb_pred_r_detach, style_layers,
                                                content_layers = content_layers,
                                                verbose_mode=False)
 
@@ -368,11 +408,19 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
                     total_loss_scales = total_loss_scales + args.weight_images[i_resize] * loss_scale
 
+                    # 调试：检查 loss_scale 是否有问题
+                    if iteration % 500 == 0 and i_resize == 0:
+                        print(f"[DEBUG] Iter {iteration}, scale {scale_factor}: loss_scale={loss_scale.item():.6f}")
+
              # 防止除以零
              if sum_weights_scales > 1e-8:
                  loss = total_loss_scales / sum_weights_scales + Ll1
              else:
                  loss = Ll1
+
+             # 调试：检查最终 loss
+             if iteration % 500 == 0:
+                 print(f"[DEBUG] Iter {iteration}: total_loss_scales={total_loss_scales.item():.6f}, Ll1={Ll1.item():.6f}, loss={loss.item():.6f}")
              
              # 检查 loss 是否为 NaN，如果是则清零梯度并跳过 backward
              if torch.isnan(loss) or torch.isinf(loss):
@@ -487,8 +535,8 @@ if __name__ == "__main__":
     parser.add_argument("--start_checkpoint", type=str,  required=True,  help="please provide the starting checkpoint file" )
 
 
-    parser.add_argument("--style_img_road",      type=str,   default="dataset/styles/road.jpg")
-    parser.add_argument("--style_img_nonroad",   type=str,   default="dataset/styles/nonroad.jpg")
+    parser.add_argument("--style_img_road",      type=str,   default="dataset/styles/road_1.jpg")
+    parser.add_argument("--style_img_nonroad",   type=str,   default="dataset/styles/road_2.jpg")
     parser.add_argument("--content_weights", type=float, default=10.0)
 
     parser.add_argument("--resize_images",   nargs="+", type=float,   default=[-1], help="factors of resizing images for optimisation ")  

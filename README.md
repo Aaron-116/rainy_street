@@ -53,7 +53,7 @@ E.g. using gdown:
 
 Copy our stylization script and environment setting  into SGSST/
 ```shell
-cp  stylize.py  environment.yml  SGSST/
+cp  stylize_1_mask.py  environment.yml  SGSST/
 
 ```
 
@@ -99,7 +99,7 @@ python train.py  --source_path ./datasets/truck \
 - Stylize the scene with a given style image
 
 ```shell
-python stylize.py --source_path <path to COLMAP or NeRF Synthetic dataset>  \
+python stylize_1_mask.py --source_path <path to COLMAP or NeRF Synthetic dataset>  \
                   --model_path <path of the stylized 3DGS output model>     \
                   --start_checkpoint <path of the 3DGS input model>         \
                   --style_img  <path of stylized image>                     \
@@ -107,7 +107,7 @@ python stylize.py --source_path <path to COLMAP or NeRF Synthetic dataset>  \
 ```
 #### Example:
 ```shell
-python stylize.py --source_path ./datasets/truck  \
+python stylize_1_mask.py --source_path ./datasets/truck  \
                   --model_path output/model_truck_stylized  \
                   --start_checkpoint ./output/model_truck/chkpnt30000.pth \
                   --style_img  datasets/styles/112.jpg \

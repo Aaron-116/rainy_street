@@ -41,7 +41,10 @@ def loadCam(args, id, cam_info, resolution_scale):
 
 
     resized_image_rgb = PILtoTorch(cam_info.image, resolution)
-    resized_road_mask = PILtoTorch(cam_info.road_mask, resolution)
+    if cam_info.road_mask:
+        resized_road_mask = PILtoTorch(cam_info.road_mask, resolution)
+    else:
+        resized_road_mask = None
 
     gt_image = resized_image_rgb[:3, ...]
     loaded_mask = None

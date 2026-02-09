@@ -200,7 +200,7 @@ def export_pth(pth_path, out_path, model_keys, merged_key='MergedNodes', step=30
 
 if __name__ == '__main__':
     model_path = '/home/ps/zlg/3DGS/drivestudio/output/dynamic/v4/waymo/test_016_3cams_13/checkpoint_final.pth'
-    model_key = ['RoadNodes', 'Background']  # 默认使用RoadNodes作为模型键
+    model_key = ['RoadNodes']  # 默认使用RoadNodes作为模型键
 
     print(f"开始处理模型: {model_path}")
 
@@ -211,5 +211,5 @@ if __name__ == '__main__':
     # 导出PLY
 
     # export_ply(model_path, dir_name, model_key)
-    export_pth(model_path, dir_name, model_key, 'static_nodes')
+    export_pth(model_path, dir_name, model_key, 'road_nodes')
     print("处理完成!")

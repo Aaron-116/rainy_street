@@ -8,7 +8,7 @@ import glob
 # 配置路径
 # ----------------------------
 data_root = "/home/ps/zlg/3DGS/drivestudio/data/waymo/processed/training/016"
-output_root = '/home/ps/zlg/3DGS/SGSST/dataset/waymo_16/sparse/0/'
+output_root = '/home/ps/zlg/3DGS/rainy_street/dataset/waymo_16/sparse/0/'
 extrinsics_dir = os.path.join(data_root, "extrinsics")
 intrinsics_dir = os.path.join(data_root, "intrinsics")
 images_dir = os.path.join(data_root, "images")
@@ -21,7 +21,7 @@ output_images_txt = os.path.join(output_root, "images.txt")
 WIDTH, HEIGHT = 1920, 1280
 
 # 只使用前三个相机
-CAM_IDS = [0, 1, 2]
+CAM_IDS = [0]
 
 # Waymo -> OpenCV 坐标系变换（齐次）
 DATASET2OPENCV = np.array([

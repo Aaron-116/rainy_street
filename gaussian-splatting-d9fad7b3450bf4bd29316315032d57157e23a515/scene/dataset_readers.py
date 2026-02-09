@@ -103,7 +103,10 @@ def readColmapCameras(cam_extrinsics, cam_intrinsics, images_folder, road_masks_
         road_mask_name = os.path.basename(road_mask_path).split(".")[0]
         image = Image.open(image_path)
         road_mask_path = road_mask_path.replace('.jpg', '.png')
-        road_mask = Image.open(road_mask_path)
+        try:
+            road_mask = Image.open(road_mask_path)
+        except:
+            road_mask = None
 
         cam_info = CameraInfo(uid=uid, R=R, T=T, FovY=FovY, FovX=FovX, image=image,
                               image_path=image_path, image_name=image_name, width=width, height=height,
